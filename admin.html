@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin — Gestión de Barrios y Lotes</title>
+
+  <style>
+    body { font-family: Arial, sans-serif; margin:0; padding:0; background:#f4f4f4; }
+    header { background:#2c3e50; color:white; padding:15px; text-align:center; font-size:24px; font-weight:bold; }
+    .container { max-width:1000px; margin:20px auto; background:white; padding:20px; border-radius:10px; box-shadow:0 0 10px #0002; }
+    h2 { margin-top:30px; border-left:5px solid #3498db; padding-left:10px; }
+    input, select, textarea { width:100%; padding:10px; margin:8px 0; border-radius:5px; border:1px solid #bbb; font-size:15px; }
+    button { padding:10px 18px; border:none; background:#3498db; color:white; border-radius:5px; cursor:pointer; margin-top:10px; font-size:15px; }
+    button:hover { background:#2980b9; }
+    .btn-rojo { background:#c0392b !important; }
+    .btn-verde { background:#27ae60 !important; }
+    .barrio-card { background:#f7f7f7; padding:12px; border-radius:8px; margin-top:10px; border-left:4px solid #3498db; display:flex; justify-content:space-between; align-items:center; }
+    .map-container { position:relative; width:100%; max-width:900px; margin-top:20px; }
+    .map-container img { width:100%; height:auto; display:block; }
+    .lote-circle { position:absolute; width:22px; height:22px; border-radius:50%; transform:translate(-50%, -50%); border:2px solid #0006; opacity:0.85; cursor:pointer; text-align:center; font-size:13px; color:white; font-weight:bold; line-height:20px; }
+    .lote-item { background:#eee; padding:10px; margin-top:6px; border-radius:6px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  </style>
+</head>
+<body>
+<header>Panel de Administración</header>
+<div class="container">
+
+  <h2>Agregar Barrio</h2>
+  <input id="b-nombre" placeholder="Nombre del barrio" />
+  <textarea id="b-desc" placeholder="Descripción del barrio"></textarea>
+  <input id="b-mapa" type="file" accept="image/*" />
+  <button onclick="agregarBarrio()">Agregar Barrio</button>
+
+  <div id="lista-barrios"></div>
+
+  <h2>Agregar / Editar Lote</h2>
+  <select id="l-barrio"></select>
+  <input id="l-numero" placeholder="Número de lote" />
+  <input id="l-superficie" placeholder="Superficie (m²)" />
+  <input id="l-precio" placeholder="Precio" />
+  <input id="l-financiacion" placeholder="Financiación (opcional)" />
+
+  <select id="l-estado">
+    <option value="disponible">Disponible</option>
+    <option value="reservado">Reservado</option>
+    <option value="vendido">Vendido</option>
+  </select>
+
+  <p><strong>Hacé clic en el mapa para ubicar el lote:</strong></p>
+
+  <div class="map-container">
+    <img id="admin-mapa" />
+    <div id="admin-circulos"></div>
+  </div>
+
+  <button class="btn-verde" onclick="guardarLote()">Guardar Lote</button>
+
+  <h2>Lotes del barrio</h2>
+  <div id="lista-lotes"></div>
+
+</div>
+
+<script>
+  let barrios = JSON.parse(localStorage.getItem("barrios")) || [];
+  let lotes = JSON.parse(localStorage.getItem("lotes")) || [];
+
+  let loteX = null;
+  let loteY = null;
+  let loteEditandoId = null;
+
+  const listaBarrios = document.getElementById("lista-barrios");
+  const selectBarrio = document.getElementById("l-barrio");
+  const adminMapa = document.getElementById("admin-mapa");
+  const adminCirculos = document.getElementById("admin-circulos");
+  const listaLotes = document.getElementById("lista-lotes");
+
+  function cargarBarrios() {
+    listaBarrios.innerHTML = "";
+    selectBarrio.innerHTML = "";
+
+    barrios.forEach(b => {
+      const div = document.createElement("div");
+      div.className = "barrio-card";
+      div.innerHTML = `
+        <span><strong>${b.nombre}</strong> — ${b.descripcion || ""}</span>
+        <button class="btn-rojo" onclick="eliminarBarrio(${b.id})">Eliminar</button>
+      `;
+      listaBarrios.appendChild(div);
+
+      const op = document.createElement("option");
+      op.value = b.id;
+      op.textContent = b.nombre;
+      selectBarrio.appendChild(op);
+    });
+
+    if (barrios.length > 0) cargarMapa(barrios[0].id);
+  }
+
+  function eliminarBarrio(id) {
+    if (!confirm("¿Eliminar este barrio y todos sus lotes?")) return;
+
+    barrios = barrios.filter(b => b.id !== id);
+    lotes = lotes.filter(l => l.barrioId !== id);
+
+    localStorage.setItem("barrios", JSON.stringify(barrios));
+    localStorage.setItem("lotes", JSON.stringify(lotes));
+
+    cargarBarrios();
+    listaLotes.innerHTML = "";
+    adminMapa.src = "";
+    adminCirculos.innerHTML = "";
+  }
+
+  function agregarBarrio() {
+    const nombre = document.getElementById("b-nombre").value;
+    const desc = document.getElementById("b-desc").value;
+    const archivo = document.getElementById("b-mapa").files[0];
+
+    if (!nombre || !archivo) return alert("Faltan datos del barrio");
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      barrios.push({ id: Date.now(), nombre, descripcion: desc, mapa: reader.result });
+      localStorage.setItem("barrios", JSON.stringify(barrios));
+      cargarBarrios();
+    };
+    reader.readAsDataURL(archivo);
+  }
+
+  selectBarrio.addEventListener("change", e => cargarMapa(e.target.value));
+
+  function cargarMapa(id) {
+    const b = barrios.find(x => x.id == id);
+    if (!b) return;
+
+    adminMapa.src = b.mapa;
+
+    adminMapa.onload = () => {
+      dibujarCirculosAdmin(id);
+      cargarListaLotes(id);
+    };
+  }
+
+  function dibujarCirculosAdmin(id) {
+    adminCirculos.innerHTML = "";
+    const w = adminMapa.clientWidth;
+    const h = adminMapa.clientHeight;
+
+    lotes.filter(l => l.barrioId == id).forEach(l => {
+      const div = document.createElement("div");
+      div.className = "lote-circle";
+      div.textContent = l.numero;
+
+      if (l.estado === "disponible") div.style.background = "#2ecc71";
+      else if (l.estado === "reservado") div.style.background = "#f1c40f";
+      else div.style.background = "#e74c3c";
+
+      div.style.left = (l.x / 100) * w + "px";
+      div.style.top = (l.y / 100) * h + "px";
+
+      adminCirculos.appendChild(div);
+    });
+  }
+
+  adminMapa.addEventListener("click", function (e) {
+    const rect = adminMapa.getBoundingClientRect();
+    loteX = ((e.clientX - rect.left) / rect.width) * 100;
+    loteY = ((e.clientY - rect.top) / rect.height) * 100;
+    alert("Ubicación del lote guardada. Ahora presioná 'Guardar Lote'.");
+  });
+
+  function guardarLote() {
+    const barrioId = Number(selectBarrio.value);
+    const numero = document.getElementById("l-numero").value;
+    const superficie = document.getElementById("l-superficie").value;
+    const precio = document.getElementById("l-precio").value;
+    const financiacion = document.getElementById("l-financiacion").value;
+    const estado = document.getElementById("l-estado").value;
+
+    if (!numero || !superficie || loteX === null || loteY === null)
+      return alert("Faltan datos del lote o ubicación.");
+
+    if (loteEditandoId) {
+      const lote = lotes.find(l => l.id === loteEditandoId);
+      if (!lote) return;
+
+      lote.numero = numero;
+      lote.superficie = superficie;
+      lote.precio = precio;
+      lote.financiacion = financiacion;
+      lote.estado = estado;
+
+      loteEditandoId = null;
+    } else {
+      lotes.push({
+        id: Date.now(),
+        barrioId,
+        numero,
+        superficie,
+        precio,
+        financiacion,
+        estado,
+        x: loteX,
+        y: loteY
+      });
+    }
+
+    localStorage.setItem("lotes", JSON.stringify(lotes));
+    cargarListaLotes(barrioId);
+    dibujarCirculosAdmin(barrioId);
+
+    loteX = loteY = null;
+  }
+
+  function cargarListaLotes(id) {
+    listaLotes.innerHTML = "";
+
+    lotes.filter(l => l.barrioId == id).forEach(l => {
+      const div = document.createElement("div");
+      div.className = "lote-item";
+      div.innerHTML = `
+        <span>Lote ${l.numero} — ${l.superficie} m² — ${l.estado}</span>
+        <button onclick="editarLote(${l.id})">Editar</button>
+        <button class="btn-rojo" onclick="eliminarLote(${l.id}, ${id})">Eliminar</button>
+      `;
+      listaLotes.appendChild(div);
+    });
+  }
+
+  function editarLote(id) {
+    const lote = lotes.find(l => l.id === id);
+    if (!lote) return;
+
+    loteEditandoId = id;
+
+    selectBarrio.value = lote.barrioId;
+    document.getElementById("l-numero").value = lote.numero;
+    document.getElementById("l-superficie").value = lote.superficie;
+    document.getElementById("l-precio").value = lote.precio || "";
+    document.getElementById("l-financiacion").value = lote.financiacion || "";
+    document.getElementById("l-estado").value = lote.estado;
+
+    loteX = lote.x;
+    loteY = lote.y;
+
+    alert("Editando lote " + lote.numero);
+  }
+
+  function eliminarLote(id, barrioId) {
+    if (!confirm("¿Eliminar este lote?")) return;
+
+    lotes = lotes.filter(l => l.id !== id);
+    localStorage.setItem("lotes", JSON.stringify(lotes));
+
+    cargarListaLotes(barrioId);
+    dibujarCirculosAdmin(barrioId);
+  }
+
+  cargarBarrios();
+</script>
+</body>
+</html>
